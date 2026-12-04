@@ -38,6 +38,7 @@ members  = [
   "scroll-speed-fix",
   "send-and-forget",
   "server-list-indicators",
+  "session-notifier",
   "show-timeout-duration",
   "silent-message-toggle",
   "silent-typing",
