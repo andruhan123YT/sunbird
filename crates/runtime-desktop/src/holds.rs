@@ -31,6 +31,7 @@ use crate::{
    },
    folder_icons,
    forward,
+   idle_timeout,
    reactions,
    roles,
    sidebar,
@@ -62,6 +63,7 @@ pub enum Hold {
    QuickReactions(u8),
    SoundVolume(u8),
    Sound(u16, Clip),
+   IdleTimeout(u16),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -102,6 +104,7 @@ impl Hold {
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
          Self::Sound(..) => "sounds",
+         Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -201,6 +204,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::Sound(..) => crate::custom_sounds::ready(),
+      Hold::IdleTimeout(_) => idle_timeout::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::SpotifyPremium => crate::discord::rewrites_responses(),
@@ -288,6 +292,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::Sound(..)
+         | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -322,6 +327,9 @@ fn apply(held: &[Held]) {
          Hold::Sound(index, ref clip) => Some((index, clip)),
          _ => None,
       }
+   }));
+   idle_timeout::set(held.iter().filter_map(|entry| {
+      if let Hold::IdleTimeout(minutes) = entry.hold { Some(minutes) } else { None }
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    crate::folder_column::enable(held.iter().any(|entry| entry.hold == Hold::FolderColumn));
