@@ -1219,7 +1219,7 @@ declare namespace Phoenix {
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
   /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
   /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
-  /// - `hooks` `bridge` and the raw view tree, plus everything above.
+  /// - `hooks` `bridge` and the raw view tree, plus everything above except `global-shortcuts`.
   /// - `native` `phoenix.native`, which loads the plugin's own native library. Not implied by
   ///   `hooks`: the user accepts it in a warning dialog first, and until then `native` is missing.
   type Permission = "gateway" | "discord" | "discord-read" | "discord-write" | "http" | "messages"
@@ -2093,7 +2093,7 @@ declare namespace Phoenix {
     }): Remover;
     /// Waits for the next key the user presses in any app, with its modifiers, which no app
     /// sees, for a setting that records a global shortcut. Needs `global-shortcuts`, and throws
-    /// unless the plugin's own settings page is open, since the key can come from any app. Null
+    /// unless triggered by a button on the plugin's visible settings page. Null
     /// for Escape, after 30 seconds, once that page closes, or off Windows.
     recordShortcut?(): Promise<{ key: string; ctrl: boolean; shift: boolean; alt: boolean } | null>;
     /// Observes or intercepts any Phoenix view event (e.g. `"rowDoubleTap"`, `"press"`),

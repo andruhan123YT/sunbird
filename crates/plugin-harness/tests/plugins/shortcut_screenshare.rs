@@ -1,5 +1,6 @@
 use plugin_harness::{
    App,
+   Change,
    Keys,
    scenario,
 };
@@ -25,6 +26,7 @@ fn bind(app: &App, bind: &'static str, keys: Keys) -> Keys {
 fn in_call(app: &App) -> [String; 2] {
    let screens = [app.screen("Main"), app.screen("Side")];
    app.restart();
+   app.change(Change::SignedIn);
    app.join_voice(app.server());
    screens
 }
@@ -80,7 +82,7 @@ scenario!(needs_a_call_to_share, |app| {
 
 scenario!(shares_the_default_display_then_stops, |app| {
    let [_, side] = in_call(app);
-   app.setting("display").pick("2");
+   app.setting("display").pick(&side);
    let screen = bind(app, SCREEN, Keys::new("f9"));
 
    app.press(&screen);
@@ -110,7 +112,7 @@ scenario!(shares_the_default_camera, |app| {
 
 scenario!(shares_the_window_in_front, |app| {
    in_call(app);
-   app.front_window("Launcher");
+   let _ = app.front_window("Launcher");
    let window = app.front_window("Game");
    let game = bind(app, GAME, Keys::new("f11"));
 
@@ -382,4 +384,44 @@ scenario!(starts_no_stream_to_change_sound, |app| {
 
    assert_eq!(app.stream(), None);
    assert_eq!(app.toasts(), ["Stream Audio sharing disabled!"]);
+});
+
+scenario!(never_substitutes_another_display, |app| {
+   let [main, side] = in_call(app);
+   app.setting("display").pick(&main);
+   let screen = bind(app, SCREEN, Keys::new("f9"));
+   app.unplug_screen(&main);
+   app.restart();
+   app.join_voice(app.server());
+   app.press(&screen);
+   assert_eq!(app.stream(), None);
+   assert_eq!(app.toasts(), [
+      "Screenshare failed: The chosen display isn't connected"
+   ]);
+   app.setting("display").pick(&side);
+   app.press(&screen);
+   assert_eq!(app.stream().unwrap().source, side);
+});
+
+scenario!(changes_preview_from_settings_without_toasts, |app| {
+   app.setting("toasts").switch(false);
+   app.setting("preview").press();
+   assert!(app.previews_off());
+   assert!(app.toasts().is_empty());
+});
+
+scenario!(stop_cancels_a_preview_restart, |app| {
+   in_call(app);
+   let preview = bind(app, PREVIEW, Keys::new("f8"));
+   let stop = bind(app, STOP, Keys::new("f9"));
+   app.share_from_picker(0);
+   app.press(&preview);
+   app.wait_until("preview stops the stream", |app| app.stream().is_none());
+   app.press(&stop);
+   app.wait_until("restart cancelled", |app| {
+      app.toasts()
+         .iter()
+         .any(|text| text.contains("wasn't restarted"))
+   });
+   assert!(app.stream().is_none());
 });

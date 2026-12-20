@@ -23,23 +23,20 @@ pub struct Stream {
 #[derive(Default)]
 pub struct GoLive {
    /// The server and voice channel the account is in.
-   call:         Option<(u64, u64)>,
-   screens:      Vec<ShareSource>,
-   cameras:      Vec<ShareSource>,
-   front:        Option<ShareSource>,
-   stream:       Option<Stream>,
+   call:             Option<(u64, u64)>,
+   pub sources:      ShareSources,
+   pub stream:       Option<Stream>,
    /// What the account's last share started with, from any path.
-   last:         Option<Share>,
+   last:             Option<Share>,
    /// Sunbird missed this build's share op, so it neither sets a share's
    /// sound nor notes what a share captures.
-   missed:       bool,
+   pub missed:       bool,
    /// The account's setting that hides its streams' previews.
-   previews_off: bool,
-   /// Cameras plugged in and windows opened so far, which number the next
-   /// one's id.
-   made:         usize,
+   pub previews_off: bool,
+   /// Never reuse an unplugged source ID.
+   made:             usize,
    /// The `VOICE_STATE_UPDATE` frames the gateway has yet to deliver.
-   updates:      Vec<String>,
+   updates:          Vec<String>,
 }
 
 impl GoLive {
@@ -53,8 +50,9 @@ impl GoLive {
 
    /// A new display, listed after the ones before, and its id.
    pub fn add_screen(&mut self, name: &str) -> String {
-      let id = format!("screen-handle:{}", 65_537 + self.screens.len());
-      self.screens.push(ShareSource {
+      self.made += 1;
+      let id = format!("screen-handle:{}", 65_536 + self.made);
+      self.sources.screens.push(ShareSource {
          id:   id.clone(),
          name: name.to_owned(),
       });
@@ -65,54 +63,22 @@ impl GoLive {
    pub fn add_camera(&mut self, name: &str) -> String {
       self.made += 1;
       let id = format!(r"camera:\\?\USB#VID_{:04X}", self.made);
-      self.cameras.push(ShareSource {
+      self.sources.cameras.push(ShareSource {
          id:   id.clone(),
          name: name.to_owned(),
       });
       id
    }
 
-   pub fn unplug_camera(&mut self, camera: &str) {
-      self.cameras.retain(|listed| listed.id != camera);
-   }
-
    /// Puts a window titled `title` in front of Discord, and gives its id.
    pub fn front_window(&mut self, title: &str) -> String {
       self.made += 1;
       let id = format!("window:{}", 1_000 + self.made);
-      self.front = Some(ShareSource {
+      self.sources.front_window = Some(ShareSource {
          id:   id.clone(),
          name: title.to_owned(),
       });
       id
-   }
-
-   pub fn stream(&self) -> Option<Stream> {
-      self.stream.clone()
-   }
-
-   pub const fn previews_off(&self) -> bool {
-      self.previews_off
-   }
-
-   pub const fn set_previews_off(&mut self, off: bool) {
-      self.previews_off = off;
-   }
-
-   pub const fn miss(&mut self) {
-      self.missed = true;
-   }
-
-   pub const fn missed(&self) -> bool {
-      self.missed
-   }
-
-   pub fn sources(&self) -> ShareSources {
-      ShareSources {
-         screens:      self.screens.clone(),
-         cameras:      self.cameras.clone(),
-         front_window: self.front.clone(),
-      }
    }
 
    pub fn last(&self) -> Option<Share> {
@@ -122,27 +88,19 @@ impl GoLive {
    /// Shares display `at` from Discord's own picker, with sound, or switches
    /// the running share to it as Change Stream does.
    pub fn share_from_picker(&mut self, at: usize) {
-      if let Some(screen) = self.screens.get(at) {
+      if let Some(screen) = self.sources.screens.get(at) {
          let source = screen.id.clone();
          self.share(&source, true);
       }
    }
 
-   /// What Go Live's start does with `source`: shares it, or switches the
-   /// running share to it in place. Outside a call, and for a source Go Live
-   /// doesn't list, it does nothing. `sound` without the shim is refused
-   /// before Discord.
-   pub fn start(&mut self, source: &str, sound: Option<bool>) {
-      // Discord's saved Go Live sound, which this Discord keeps on.
-      self.share(source, sound.unwrap_or(true));
-   }
-
-   fn share(&mut self, source: &str, sound: bool) {
+   pub fn share(&mut self, source: &str, sound: bool) {
       let listed = self
+         .sources
          .screens
          .iter()
-         .chain(&self.cameras)
-         .chain(&self.front)
+         .chain(&self.sources.cameras)
+         .chain(&self.sources.front_window)
          .any(|listed| listed.id == source);
       if self.call.is_none() || !listed {
          return;
@@ -169,36 +127,24 @@ impl GoLive {
    /// Stops the account's share when `key` is its stream's. Discord sends any
    /// other key to the gateway, which ignores it.
    pub fn stop(&mut self, key: &str) {
-      if self.stream.is_some() && self.key().as_deref() == Some(key) {
+      if let Some((server, channel)) = self.call
+         && self.stream.is_some()
+         && key == format!("guild:{server}:{channel}:{ACCOUNT}")
+      {
          self.stream = None;
          self.tell();
       }
    }
 
-   /// The key Discord gives the account's share in its call.
-   fn key(&self) -> Option<String> {
-      let (server, channel) = self.call?;
-      Some(format!("guild:{server}:{channel}:{ACCOUNT}"))
-   }
-
    /// Queues the voice state update the gateway sends for the account now.
    fn tell(&mut self) {
-      let state = serde_json::json!({
-         "user_id": ACCOUNT.to_string(),
-         "session_id": "harness",
-         "guild_id": self.call.map(|(server, _)| server.to_string()),
-         "channel_id": self.call.map(|(_, channel)| channel.to_string()),
-         "self_mute": true,
-         "self_deaf": false,
-         "self_video": false,
-         "self_stream": self.stream.is_some(),
-         "mute": false,
-         "deaf": false,
-         "suppress": false,
-      });
-      self
-         .updates
-         .push(format!(r#"{{"t":"VOICE_STATE_UPDATE","d":{state}}}"#));
+      if let Some((server, channel)) = self.call {
+         self.updates.push(crate::app::share_event(
+            server,
+            channel,
+            self.stream.is_some(),
+         ));
+      }
    }
 
    /// The voice state updates the gateway has yet to deliver, oldest first.

@@ -88,8 +88,8 @@ static HANDLER: OnceLock<fn(&Press) -> bool> = OnceLock::new();
 static STATE: Mutex<State> = Mutex::new(State {
    hook:   0,
    wanted: false,
-   down:   Keys::NONE,
-   taken:  Keys::NONE,
+   down:   [false; 256],
+   taken:  [false; 256],
    since:  [0; 256],
 });
 /// The hook's last key press, as its time above its virtual key code, which
@@ -103,42 +103,12 @@ struct State {
    wanted: bool,
    /// Keys whose press reached the handler and that are still down, so
    /// their repeats don't fire again.
-   down:   Keys,
+   down:   [bool; 256],
    /// Keys of `down` the handler took, whose repeats and release no app gets
    /// either.
-   taken:  Keys,
+   taken:  [bool; 256],
    /// When each key of `down` went down, in the tick count key messages carry.
    since:  [u32; 256],
-}
-
-/// A set of virtual key codes.
-#[derive(Clone, Copy)]
-struct Keys([u64; 4]);
-
-impl Keys {
-   const NONE: Self = Self([0; 4]);
-
-   const fn bit(vk: u8) -> (usize, u64) {
-      ((vk >> 6) as usize, 1 << (vk & 63))
-   }
-
-   const fn has(&self, vk: u8) -> bool {
-      let (word, bit) = Self::bit(vk);
-      self.0[word] & bit != 0
-   }
-
-   const fn set(&mut self, vk: u8, on: bool) {
-      let (word, bit) = Self::bit(vk);
-      if on {
-         self.0[word] |= bit;
-      } else {
-         self.0[word] &= !bit;
-      }
-   }
-
-   fn is_empty(&self) -> bool {
-      self.0.iter().all(|word| *word == 0)
-   }
 }
 
 impl State {
@@ -148,8 +118,8 @@ impl State {
       // sent its id.
       unsafe { PostThreadMessageW(self.hook, WM_QUIT, 0, 0) };
       self.hook = 0;
-      self.down = Keys::NONE;
-      self.taken = Keys::NONE;
+      self.down = [false; 256];
+      self.taken = [false; 256];
    }
 }
 
@@ -174,7 +144,7 @@ pub fn watch(on: bool) -> Result<(), Unhooked> {
    let mut state = state();
    state.wanted = on;
    if !on {
-      if state.hook != 0 && state.taken.is_empty() {
+      if state.hook != 0 && !state.taken.contains(&true) {
          state.unhook();
       }
       return Ok(());
@@ -200,7 +170,7 @@ pub fn watch(on: bool) -> Result<(), Unhooked> {
    // held from before the hook counts as down, so its repeats and release
    // reach the app that saw it pressed instead of reading as a new press.
    state.down = held();
-   state.taken = Keys::NONE;
+   state.taken = [false; 256];
    // SAFETY: reads the system's tick count.
    state.since = [unsafe { GetTickCount() }; 256];
    state.hook = id;
@@ -209,12 +179,12 @@ pub fn watch(on: bool) -> Result<(), Unhooked> {
 }
 
 /// The keys held now.
-fn held() -> Keys {
-   let mut keys = Keys::NONE;
+fn held() -> [bool; 256] {
+   let mut keys = [false; 256];
    for code in 1..=u8::MAX {
       // SAFETY: reads the system's key state.
       if unsafe { GetAsyncKeyState(i32::from(code)) } < 0 {
-         keys.set(code, true);
+         keys[usize::from(code)] = true;
       }
    }
    keys
@@ -314,7 +284,7 @@ fn take(state: &mut State, message: usize, vk: u32, time: u32, down: impl Fn(i32
       WM_KEYUP | WM_SYSKEYUP => {
          // Discord's window can drain a release of an earlier press after
          // the hook saw the key go down again, and that press is still held.
-         if state.down.has(code)
+         if state.down[usize::from(code)]
             && time
                .wrapping_sub(state.since[usize::from(code)])
                .cast_signed()
@@ -322,26 +292,26 @@ fn take(state: &mut State, message: usize, vk: u32, time: u32, down: impl Fn(i32
          {
             return false;
          }
-         let taken = state.taken.has(code);
-         state.down.set(code, false);
-         state.taken.set(code, false);
+         let taken = state.taken[usize::from(code)];
+         state.down[usize::from(code)] = false;
+         state.taken[usize::from(code)] = false;
          // The hook outlived `watch` only for this key's release.
-         if taken && !state.wanted && state.taken.is_empty() {
+         if taken && !state.wanted && !state.taken.contains(&true) {
             state.unhook();
          }
          taken
       },
       WM_KEYDOWN | WM_SYSKEYDOWN => {
          // Windows repeats a held key's press.
-         if state.down.has(code) {
-            return state.taken.has(code);
+         if state.down[usize::from(code)] {
+            return state.taken[usize::from(code)];
          }
          // A press the handler can't see still counts as down, so its
          // repeats stay ignored once the key that hid it comes up.
          let taken = press(vk, down)
             .is_some_and(|press| HANDLER.get().is_some_and(|handler| handler(&press)));
-         state.down.set(code, true);
-         state.taken.set(code, taken);
+         state.down[usize::from(code)] = true;
+         state.taken[usize::from(code)] = taken;
          state.since[usize::from(code)] = time;
          taken
       },
@@ -369,30 +339,30 @@ fn press(vk: u32, down: impl Fn(i32) -> bool) -> Option<Press> {
 }
 
 /// Key names [`key_name`] gives.
-const NAMED: [&str; 23] = [
-   "backspace",
-   "tab",
-   "enter",
-   "pause",
-   "escape",
-   "space",
-   "pageup",
-   "pagedown",
-   "end",
-   "home",
-   "left",
-   "up",
-   "right",
-   "down",
-   "printscreen",
-   "insert",
-   "delete",
-   "numpad*",
-   "numpad+",
-   "numpad-",
-   "numpad.",
-   "numpad/",
-   "scrolllock",
+const NAMED: &[(u32, &str)] = &[
+   (0x08, "backspace"),
+   (0x09, "tab"),
+   (0x0D, "enter"),
+   (0x13, "pause"),
+   (0x1B, "escape"),
+   (0x20, "space"),
+   (0x21, "pageup"),
+   (0x22, "pagedown"),
+   (0x23, "end"),
+   (0x24, "home"),
+   (0x25, "left"),
+   (0x26, "up"),
+   (0x27, "right"),
+   (0x28, "down"),
+   (0x2C, "printscreen"),
+   (0x2D, "insert"),
+   (0x2E, "delete"),
+   (0x6A, "numpad*"),
+   (0x6B, "numpad+"),
+   (0x6D, "numpad-"),
+   (0x6E, "numpad."),
+   (0x6F, "numpad/"),
+   (0x91, "scrolllock"),
 ];
 
 /// Whether a press can come with key `name`: one a key code is named, or a
@@ -413,51 +383,35 @@ pub fn is_key_name(name: &str) -> bool {
       (Some(key), None) => !key.is_control() && !key.is_whitespace() && !key.is_uppercase(),
       _ => false,
    };
-   single || NAMED.contains(&name) || numbered("f", 1..=24) || numbered("numpad", 0..=9)
+   single
+      || NAMED.iter().any(|&(_, key)| key == name)
+      || numbered("f", 1..=24)
+      || numbered("numpad", 0..=9)
 }
 
 fn key_name(vk: u32) -> Option<String> {
-   let named = match vk {
-      0x08 => "backspace",
-      0x09 => "tab",
-      0x0D => "enter",
-      0x13 => "pause",
-      0x1B => "escape",
-      0x20 => "space",
-      0x21 => "pageup",
-      0x22 => "pagedown",
-      0x23 => "end",
-      0x24 => "home",
-      0x25 => "left",
-      0x26 => "up",
-      0x27 => "right",
-      0x28 => "down",
-      0x2C => "printscreen",
-      0x2D => "insert",
-      0x2E => "delete",
-      0x6A => "numpad*",
-      0x6B => "numpad+",
-      0x6D => "numpad-",
-      0x6E => "numpad.",
-      0x6F => "numpad/",
-      0x91 => "scrolllock",
+   match vk {
       0x30..=0x39 | 0x41..=0x5A => {
-         return char::from_u32(vk).map(|key| key.to_ascii_lowercase().to_string());
+         char::from_u32(vk).map(|key| key.to_ascii_lowercase().to_string())
       },
-      0x60..=0x69 => return Some(format!("numpad{}", vk - 0x60)),
-      0x70..=0x87 => return Some(format!("f{}", vk - 0x6F)),
+      0x60..=0x69 => Some(format!("numpad{}", vk - 0x60)),
+      0x70..=0x87 => Some(format!("f{}", vk - 0x6F)),
       // Punctuation, which differs by layout.
       0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => {
          // SAFETY: a pure lookup in the active layout. The top bit marks a
          // dead key.
          let unit = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) } & 0xFFFF;
-         return char::from_u32(unit)
+         char::from_u32(unit)
             .filter(|key| !key.is_control())
-            .map(|key| key.to_lowercase().to_string());
+            .map(|key| key.to_lowercase().to_string())
       },
-      _ => return None,
-   };
-   Some(named.to_owned())
+      _ => {
+         NAMED
+            .iter()
+            .find(|(code, _)| *code == vk)
+            .map(|(_, name)| (*name).to_owned())
+      },
+   }
 }
 
 #[cfg(test)]
@@ -474,7 +428,6 @@ mod tests {
 
    use super::{
       HOOKED,
-      Keys,
       Press,
       State,
       VK_CONTROL,
@@ -523,8 +476,8 @@ mod tests {
       State {
          hook:   u32::MAX,
          wanted: true,
-         down:   Keys::NONE,
-         taken:  Keys::NONE,
+         down:   [false; 256],
+         taken:  [false; 256],
          since:  [0; 256],
       }
    }

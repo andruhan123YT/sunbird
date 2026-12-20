@@ -2,7 +2,7 @@
 //!
 //! The voice panel's button opens the Go Live window through
 //! `go_live::open(window, cx)`, its source tiles call `go_live::start(source:
-//! String, window, cx)`, and the stream tile's stop calls
+//! String, preset, window, cx)`, and the stream tile's stop calls
 //! `watch_and_leave::stop_stream_tile(key: String, cx)`. The start and stop
 //! spawn their ops a few single-caller steps above the op's task, whose type
 //! name finds them; the opener checks whether the media engine captures in
@@ -26,14 +26,12 @@ use crate::{
    },
    locate::abi::{
       Abi,
-      Arg::Ptr,
+      Arg::{Ptr, Scalar},
    },
 };
 
 const START_AS_OP: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<discord_desktop_voice::voice::go_live::start_as::";
 const STOP_TILE_OP: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<discord_desktop_voice::voice::watch_and_leave::op_offering_feedback<discord_desktop_voice::voice::watch_and_leave::stream_op_with_feedback<discord_desktop_voice::voice::watch_and_leave::stop_stream_tile::";
-/// The largest source tile wrapper, 25 bytes on Windows 101321.
-const WRAPPER: usize = 32;
 /// The largest wrapper that opens the window on its default tab, 62 bytes on
 /// Windows 101321.
 const OPENER: usize = 80;
@@ -43,47 +41,72 @@ pub struct StreamControls {
    /// `go_live::open(window: &mut Window, cx: &mut App)`, which fills the
    /// state the start reads.
    pub open:  usize,
-   /// `go_live::start(source: String, window: &mut Window, cx: &mut App)`.
+   /// Newer builds register the opener as an action with an unused first argument.
+   pub action: bool,
+   /// `go_live::start(source, preset, window, cx)`.
    pub start: usize,
    /// `stop_stream_tile(key: String, cx: &mut App)`.
    pub stop:  usize,
 }
 
 pub fn controls(ix: &Index<'_>) -> Found<StreamControls> {
+   let (open, action) = open_entry(ix)?;
    let found = StreamControls {
-      open:  open_entry(ix)?,
+      open,
+      action,
       start: start_entry(ix)?,
       stop:  walk(ix, STOP_TILE_OP)?.start,
    };
    Abi::plain(&[Ptr, Ptr]).check(ix, "go live open", found.open)?;
-   Abi::plain(&[Ptr, Ptr, Ptr]).check(ix, "go live start", found.start)?;
+   Abi::plain(&[Ptr, Scalar, Scalar, Ptr, Ptr]).check(ix, "go live start", found.start)?;
    Abi::plain(&[Ptr, Ptr]).check(ix, "stop stream tile", found.stop)?;
    Ok(found)
 }
 
-/// The source tiles' start: a small wrapper, called directly, around the one
-/// caller of `start_as` that tiles reach. `start_as`'s other caller is behind
-/// a wrapper only a table holds.
+/// 101652 inlines the three-argument tile wrapper. Its callee on all three
+/// pins saves Window, both optional preset words and the source, then loads App.
 fn start_entry(ix: &Index<'_>) -> Found<usize> {
-   let start_as = walk(ix, START_AS_OP)?;
-   let wrappers = start_as.callers().callers().filter(|func| {
-      func.size() <= WRAPPER && func.calls().len() == 1 && !func.callers().is_empty()
+   let [Some(source), Some(preset), Some(value), Some(window)] = [0, 1, 2, 3].map(|n| ix.isa.arg(n)) else {
+      return Err("Go Live requires four argument registers".into());
+   };
+   let tiles = walk(ix, START_AS_OP)?.callers().filter(|f| {
+      f.head(20).windows(5).any(|steps| matches!(
+         [steps[0].op, steps[1].op, steps[2].op, steps[3].op, steps[4].op],
+         [Op::Move { src: a, .. }, Op::Move { src: b, .. }, Op::Move { src: c, .. },
+          Op::Store { value: Value::Reg(d), size: 8, .. }, Op::Load { size: 8, .. }]
+            if [a, b, c, d] == [window, value, preset, source]
+      ))
    });
-   Ok(wrappers.one("the Go Live tiles' start")?.start)
+   Ok(tiles.one("Go Live source tiles")?.start)
 }
 
 /// The default tab's opener: a small wrapper, called directly, around the
 /// open that picks the in-app or the browser's picker. Its other wrappers sit
 /// in tables or pass a tab.
-fn open_entry(ix: &Index<'_>) -> Found<usize> {
+fn open_entry(ix: &Index<'_>) -> Found<(usize, bool)> {
    let open = ix
       .literal(b"MediaEngineStore.supportsInApp")
       .and(&ix.literal(b"browser picker"))
       .one("the Go Live window's open")?;
-   let wrappers = open.callers().filter(|func| {
-      func.size() <= OPENER && func.calls().len() == 1 && !func.callers().is_empty()
-   });
-   Ok(wrappers.one("the Go Live window's default open")?.start)
+   let wrappers = || open.callers().filter(|f| f.size() <= OPENER && f.calls().len() == 1);
+   let direct = wrappers().filter(|f| !f.callers().is_empty());
+   if !direct.is_empty() {
+      return Ok((direct.one("Go Live opener")?.start, false));
+   }
+   // 101652 registers the action directly. The wrapper replaces its unused
+   // first argument with the default settings and forwards Window and App.
+   let (Some(first), Some(window), Some(app)) = (ix.isa.arg(0), ix.isa.arg(1), ix.isa.arg(2)) else {
+      return Err("Go Live action registers unavailable".into());
+   };
+   let action = wrappers().filter(|f| {
+      let steps = f.steps();
+      let before = &steps[..steps.iter().position(|s| matches!(s.op, Op::Call(_))).unwrap_or(0)];
+      matches!(before.get(1).map(|s| s.op), Some(Op::Offset { reg, .. }) if reg == first)
+         && before.iter().all(|s| s.writes & ((1 << window) | (1 << app)) == 0)
+         && before.iter().any(|s| matches!(s.op, Op::Store { base, value: Value::Imm(0), size: 2, .. } if base == first))
+         && !ix.loaders(f.start..f.start+1).is_empty()
+   }).one("default Go Live action")?;
+   Ok((action.start, true))
 }
 
 /// Walks up from the op's task while each function has exactly one caller.

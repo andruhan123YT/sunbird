@@ -208,7 +208,13 @@ pub mod global {
    }
 
    static HELD: Mutex<Vec<(Holder, Shortcut)>> = Mutex::new(Vec::new());
-   /// Where the next press goes while a recording waits for it.
+   static GESTURE: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+   // A settings press can authorize one recording, never an unattended loop.
+   pub fn allow_recording(page: u64) {
+      *lock(&GESTURE) = Some((page, Instant::now()));
+   }
+
    static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
    static WORKER: Mutex<Option<mpsc::SyncSender<Vec<Holder>>>> = Mutex::new(None);
    /// Presses waiting on a busy worker. Later ones are dropped rather than
@@ -219,6 +225,7 @@ pub mod global {
       id:       u64,
       /// The plugin that started it, whose unload ends it.
       owner:    String,
+      page:     u64,
       /// When it stops taking keys, checked by the hook itself so a key
       /// pressed after its wait timed out reaches the app.
       deadline: Instant,
@@ -233,7 +240,6 @@ pub mod global {
       Unhooked,
    }
 
-   /// How often a wait checks that the page it records for is still open.
    const PAGE_CHECK: Duration = Duration::from_millis(200);
 
    /// Why a shortcut can't be held.
@@ -268,19 +274,19 @@ pub mod global {
    /// it ends the recording.
    pub struct Armed {
       id:       u64,
-      owner:    String,
+      page:     u64,
       deadline: Instant,
       receiver: mpsc::Receiver<Option<Shortcut>>,
    }
 
-   /// Takes the next key pressed with its modifiers in any app for `owner`,
-   /// which no app sees, for `timeout` or until the [`Armed`] it returns is
-   /// dropped, [`cancel`] ends it, `owner`'s settings page closes or a later
-   /// recording takes over. Only while that page is on screen, since the key
-   /// can come from any app.
+   /// Consume one recent settings gesture on this exact page.
    pub fn arm(owner: &str, timeout: Duration) -> Result<Armed, Unarmed> {
       static NEXT: AtomicU64 = AtomicU64::new(0);
-      if !crate::gpui::plugin_page::shown(owner) {
+      let page = crate::gpui::plugin_page::visible_page(owner).ok_or(Unarmed::PageClosed)?;
+      if lock(&GESTURE)
+         .take_if(|(id, at)| *id == page && at.elapsed() < Duration::from_secs(5))
+         .is_none()
+      {
          return Err(Unarmed::PageClosed);
       }
       let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -289,12 +295,13 @@ pub mod global {
       *lock(&RECORDING) = Some(Recording {
          id,
          owner: owner.to_owned(),
+         page,
          deadline,
          sender,
       });
       let armed = Armed {
          id,
-         owner: owner.to_owned(),
+         page,
          deadline,
          receiver,
       };
@@ -305,9 +312,6 @@ pub mod global {
    }
 
    impl Armed {
-      /// Waits for the key. `None` for Escape alone, the time running out, a
-      /// later recording taking over, the owner unloading, or its settings
-      /// page closing.
       pub fn wait(self) -> Option<Shortcut> {
          loop {
             let left = self.deadline.saturating_duration_since(Instant::now());
@@ -316,7 +320,7 @@ pub mod global {
                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                Err(mpsc::RecvTimeoutError::Timeout) => {},
             }
-            if left <= PAGE_CHECK || !crate::gpui::plugin_page::shown(&self.owner) {
+            if left <= PAGE_CHECK || !crate::modal::page_open(self.page) {
                break;
             }
          }
@@ -333,30 +337,20 @@ pub mod global {
       }
    }
 
-   /// Ends recording `id`, unless a later one replaced it.
    fn end(id: u64) {
-      let mut recording = lock(&RECORDING);
-      if recording
-         .as_ref()
-         .is_some_and(|recording| recording.id == id)
-      {
-         *recording = None;
-      }
-      drop(recording);
-      let _ = watch();
+      cancel_if(|recording| recording.id == id);
    }
 
-   /// Ends the recording `owner` started, so it takes no more keys.
    pub fn cancel(owner: &str) {
-      let mut recording = lock(&RECORDING);
-      if recording
-         .as_ref()
-         .is_some_and(|recording| recording.owner == owner)
-      {
-         // Dropping the sender wakes its wait with nothing.
-         *recording = None;
+      cancel_if(|recording| recording.owner == owner);
+   }
+
+   fn cancel_if(matches: impl FnOnce(&Recording) -> bool) {
+      let mut slot = lock(&RECORDING);
+      if slot.as_ref().is_some_and(matches) {
+         *slot = None;
       }
-      drop(recording);
+      drop(slot);
       let _ = watch();
    }
 
@@ -380,9 +374,9 @@ pub mod global {
       };
       {
          let mut slot = lock(&RECORDING);
-         let live = slot
-            .as_ref()
-            .is_some_and(|recording| Instant::now() < recording.deadline);
+         let live = slot.as_ref().is_some_and(|recording| {
+            Instant::now() < recording.deadline && crate::modal::page_open(recording.page)
+         });
          if live && let Some(recording) = slot.take() {
             let cancel =
                &*shortcut.key == "escape" && !shortcut.ctrl && !shortcut.shift && !shortcut.alt;
@@ -408,8 +402,6 @@ pub mod global {
       false
    }
 
-   /// Hands `holders` to the worker that runs them, started on first use and
-   /// again after it could not start.
    fn dispatch(holders: Vec<Holder>) {
       let mut worker = lock(&WORKER);
       if worker.is_none() {

@@ -49,8 +49,8 @@ use phoenix_runtime::{
    ShareSources,
    ShortcutSpec,
    ShortcutWait,
-   ThemeInfo,
    SoundSource,
+   ThemeInfo,
    Tweak,
    UiRefusal,
    VoiceAction,
@@ -207,7 +207,12 @@ impl Host {
          .ok_or(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Global shortcuts have a key hook only on Windows so far.
+   fn windows_share(self) -> Result<(), DiscordError> {
+      matches!(self, Self::Windows)
+         .then_some(())
+         .ok_or(DiscordError::NotOnThisPlatform)
+   }
+
    fn windows_ui(self) -> Result<(), UiRefusal> {
       matches!(self, Self::Windows)
          .then_some(())
@@ -707,56 +712,26 @@ impl Platform for Recorder {
    }
 
    fn share_screen(&self, source: &str, sound: Option<bool>) -> Result<(), DiscordError> {
-      self.asked(format!("share_screen {source:?} {sound:?}"), |host| {
-         if !host.desktop() {
-            return Err(DiscordError::NotOnThisPlatform);
-         }
-         // The sound flag's shim is on Windows x86-64 only.
-         if sound.is_some() && !matches!(host, Host::Windows) {
-            return Err(DiscordError::NotInBuild {
-               what: "Go Live's sound flag",
-            });
-         }
-         Ok(())
-      })?;
-      if !["screen-handle:", "window:", "camera:"]
-         .iter()
-         .any(|prefix| source.starts_with(prefix))
-      {
-         return Err(DiscordError::UnknownSource {
-            id: source.to_owned(),
-         });
-      }
+      self.asked(
+         format!("share_screen {source:?} {sound:?}"),
+         Host::windows_share,
+      )?;
+      phoenix_runtime::discord::check_share_source(source)?;
       self.with(|state| {
          let go_live = state.discord.go_live();
-         if sound.is_some() && go_live.missed() {
+         if sound.is_some() && go_live.missed {
             return Err(DiscordError::NotInBuild {
                what: "Go Live's sound flag",
             });
          }
-         go_live.start(source, sound);
+         go_live.share(source, sound.unwrap_or(true));
          Ok(())
       })
    }
 
    fn stop_stream(&self, key: &str) -> Result<(), DiscordError> {
-      self.asked(format!("stop_stream {key:?}"), |host| {
-         host.desktop().then_some(()).ok_or(DiscordError::NotOnThisPlatform)
-      })?;
-      let ids = |ids: &[&str]| {
-         ids.iter()
-            .all(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-      };
-      let stream = match key.split(':').collect::<Vec<_>>().as_slice() {
-         ["guild", rest @ ..] => rest.len() == 3 && ids(rest),
-         ["call", rest @ ..] => rest.len() == 2 && ids(rest),
-         _ => false,
-      };
-      if !stream {
-         return Err(DiscordError::UnknownStream {
-            key: key.to_owned(),
-         });
-      }
+      self.asked(format!("stop_stream {key:?}"), Host::windows_share)?;
+      phoenix_runtime::discord::check_stream_key(key)?;
       self.with(|state| state.discord.go_live().stop(key));
       Ok(())
    }
@@ -770,12 +745,8 @@ impl Platform for Recorder {
    }
 
    fn share_sources(&self) -> Result<ShareSources, DiscordError> {
-      self.asked("share_sources".to_owned(), |host| {
-         matches!(host, Host::Windows)
-            .then_some(())
-            .ok_or(DiscordError::NotOnThisPlatform)
-      })?;
-      Ok(self.with(|state| state.discord.go_live().sources()))
+      self.asked("share_sources".to_owned(), Host::windows_share)?;
+      Ok(self.with(|state| state.discord.go_live().sources.clone()))
    }
 
    fn voice(&self, action: VoiceAction) -> Result<(), DiscordError> {
@@ -1074,7 +1045,7 @@ impl Platform for Recorder {
    fn record_shortcut(&self, owner: &str, _timeout: Duration) -> Result<ShortcutWait, UiRefusal> {
       self.asked(format!("record_shortcut {owner:?}"), Host::windows_ui)?;
       // Desktop records only while the plugin's own settings page is open.
-      if !self.with(|state| state.settings) {
+      if !self.with(|state| std::mem::take(&mut state.settings)) {
          return Err(UiRefusal::Failed);
       }
       // With nothing pressed the recording runs out, as it does after its

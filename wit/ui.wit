@@ -675,8 +675,8 @@ interface global-shortcuts {
    /// `not-found-in-this-build`.
    add-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
    /// Waits for the next key the user presses in any app, with its modifiers, which no app sees,
-   /// for a setting that records a global shortcut. None for Escape or after 30 seconds. Only while
-   /// the plugin's own settings page is open, so the user is the one recording; `failed` otherwise.
+   /// for a setting that records a global shortcut. None for Escape or after 30 seconds. Requires
+   /// a fresh button press on the plugin's visible settings page. Otherwise returns `failed`.
    record-shortcut: async func() -> result<option<shortcut>, ui-error>;
 }
 

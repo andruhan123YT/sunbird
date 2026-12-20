@@ -468,7 +468,8 @@ impl Permissions {
          Self::Console => true,
          Self::Declared(declared) => {
             declared.contains(&permission)
-               || (permission != Permission::Native && declared.contains(&Permission::Hooks))
+               || (!matches!(permission, Permission::Native | Permission::GlobalShortcuts)
+                  && declared.contains(&Permission::Hooks))
          },
       }
    }
@@ -627,9 +628,14 @@ mod tests {
    }
 
    #[test]
-   fn hooks_do_not_imply_native_code() {
+   fn hooks_do_not_imply_native_code_or_global_shortcuts() {
       let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
       assert!(hooks.allows(Permission::Http));
+      assert!(!hooks.allows(Permission::GlobalShortcuts));
+      assert_eq!(
+         hooks.widened(&"// @permissions hooks global-shortcuts".parse().unwrap()),
+         [Permission::GlobalShortcuts]
+      );
       assert!(!hooks.allows(Permission::Native));
       assert_eq!(
          hooks.widened(&"// @permissions hooks native".parse().unwrap()),

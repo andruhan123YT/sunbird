@@ -100,11 +100,11 @@ fn page_id(name: &str) -> Option<(u64, u64)> {
       .map(|page| (page.id, page.tree))
 }
 
-/// Whether `name`'s own settings page is on screen, so a key recording it
-/// starts is one the user asked for there.
 #[cfg(windows)]
-pub fn shown(name: &str) -> bool {
-   page_id(name).is_some_and(crate::modal::page_open)
+pub fn visible_page(name: &str) -> Option<u64> {
+   page_id(name)
+      .map(|(id, _)| id)
+      .filter(|&id| crate::modal::page_open(id))
 }
 
 /// Shows `name`'s page again with what changed, and the cards under it.
@@ -321,6 +321,10 @@ fn setting_section(
             label:       label.to_owned(),
             description: description.map(str::to_owned),
             button:      page_button(action, false, move || {
+               #[cfg(windows)]
+               if let Some(page) = visible_page(&plugin) {
+                  crate::shortcuts::global::allow_recording(page);
+               }
                phoenix_runtime::press(&plugin, &key);
             }),
          }

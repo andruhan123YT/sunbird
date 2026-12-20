@@ -114,7 +114,7 @@ mod spotify;
 mod staff;
 mod sticker;
 mod stream;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(all(windows, x86_desktop))]
 mod stream_source;
 mod super_reactions;
 #[cfg(target_os = "linux")]
@@ -571,7 +571,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("user_settings", || user_settings::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("voice", || voice::install(&ix));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(all(windows, x86_desktop))]
    feature("go_live_controls", || stream_source::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("mark_read", || read_state::install(&ix));
@@ -959,22 +959,22 @@ impl Platform for Desktop {
       voice::run(action)
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(all(windows, x86_desktop))]
    fn share_screen(&self, source: &str, sound: Option<bool>) -> Result<(), DiscordError> {
       stream_source::share(source, sound)
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(all(windows, x86_desktop))]
    fn stop_stream(&self, key: &str) -> Result<(), DiscordError> {
       stream_source::stop(key)
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(all(windows, x86_desktop))]
    fn last_share(&self) -> Option<phoenix_runtime::Share> {
       stream_source::last_share()
    }
 
-   #[cfg(windows)]
+   #[cfg(all(windows, x86_desktop))]
    fn share_sources(&self) -> Result<phoenix_runtime::ShareSources, DiscordError> {
       Ok(stream_source::sources())
    }

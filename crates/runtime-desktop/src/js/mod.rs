@@ -92,6 +92,8 @@ pub struct HeaderPress<'js> {
    pub header: u64,
 }
 
+type ShortcutHandler<'js> = (u64, String, Option<Shortcut>, Function<'js>);
+
 /// What plugins registered with the desktop UI, kept in the runtime's userdata
 /// next to the core's registry.
 #[derive(Default)]
@@ -140,11 +142,8 @@ pub struct Desktop<'js> {
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
-   /// `phoenix.ui.addShortcut` handlers by id and plugin.
-   pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
-   /// `phoenix.ui.addGlobalShortcut` handlers by id and plugin.
-   #[cfg(windows)]
-   pub global_shortcuts: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// Global bindings are matched by ID on Windows, focused ones by chord.
+   pub shortcuts:        RefCell<Vec<ShortcutHandler<'js>>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.

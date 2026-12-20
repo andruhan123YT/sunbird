@@ -1045,6 +1045,14 @@ impl Drop for ActiveGuard {
    /// `MODAL_OPEN` changes only under this lock, so a close racing an open
    /// cannot leave a held or closing modal undrawn.
    fn drop(&mut self) {
+      #[cfg(windows)]
+      VISIBLE_PAGE.store(
+         match self.0.active.as_ref() {
+            Some(ActiveModal::Page { id, .. }) if self.0.is_visible() => *id,
+            _ => 0,
+         },
+         Ordering::Release,
+      );
       MODAL_OPEN.store(self.0.is_visible(), Ordering::Release);
    }
 }
@@ -2801,20 +2809,12 @@ pub fn replace_page(id: u64, mut spec: PageModalSpec) -> bool {
    true
 }
 
-/// Whether page `id` is on screen, also under a dialog over it.
+#[cfg(windows)]
+static VISIBLE_PAGE: AtomicU64 = AtomicU64::new(0);
+
 #[cfg(windows)]
 pub fn page_open(id: u64) -> bool {
-   let guard = active_modal();
-   guard.is_visible()
-      && match guard.active.as_ref() {
-         Some(ActiveModal::Page { id: cur, .. }) => *cur == id,
-         Some(
-            ActiveModal::Choice { under, .. }
-            | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
-            | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
-         ) => under.as_ref().is_some_and(|(page, _)| *page == id),
-         None => false,
-      }
+   VISIBLE_PAGE.load(Ordering::Acquire) == id
 }
 
 /// Closes page `id`, on screen or under a dialog, and says whether it was
@@ -3751,7 +3751,6 @@ unsafe extern "C" fn overlay_render_detour(
    // SAFETY: the main window's live Window and App in its overlay render.
    unsafe {
       crate::gpui_actions::deliver(window, app);
-      crate::stream_source::deliver(window, app);
       crate::avatar_viewer::deliver(window, app);
    }
    crate::discord_text::deliver();

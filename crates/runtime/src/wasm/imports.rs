@@ -49,7 +49,6 @@ use wasmtime::component::{
 
 use crate::{
    ButtonSpec,
-   Picker,
    Choice,
    Chosen,
    Control,
@@ -61,6 +60,7 @@ use crate::{
    PageControl,
    PanelButtonSpec,
    PanelSpec,
+   Picker,
    ProgressSpec,
    Setting,
    ShortcutSpec,
@@ -1689,6 +1689,25 @@ impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
+async fn voice_action<T: Send>(
+   accessor: &Accessor<T, HasSelf<Guest>>,
+   name: &str,
+   run: impl FnOnce(&dyn crate::Platform) -> Result<(), crate::discord::DiscordError> + Send + 'static,
+) -> Result<(), String> {
+   // A blocking hook holds up the UI thread the action runs on.
+   if accessor.with(|mut access| access.get().blocking) {
+      return Err(format!("{name} can't run from a blocking hook"));
+   }
+   off_thread(&owner(accessor), move || {
+      crate::platform()
+         .ok_or(crate::discord::DiscordError::NotStarted)
+         .and_then(run)
+         .map_err(|err| err.to_string())
+   })
+   .await
+   .ok_or("no thread")?
+}
+
 impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    async fn send(
       accessor: &Accessor<T, Self>,
@@ -1761,18 +1780,7 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
          discord_write::VoiceAction::ToggleDeafen => crate::VoiceAction::ToggleDeafen,
          discord_write::VoiceAction::Leave => crate::VoiceAction::Leave,
       };
-      // A blocking hook holds up the UI thread the action runs on.
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err("voice can't run from a blocking hook".to_owned());
-      }
-      off_thread(&owner(accessor), move || {
-         crate::platform()
-            .ok_or(crate::discord::DiscordError::NotStarted)
-            .and_then(|platform| platform.voice(asked))
-            .map_err(|err| err.to_string())
-      })
-      .await
-      .ok_or("no thread")?
+      voice_action(accessor, "voice", move |p| p.voice(asked)).await
    }
 
    async fn share_screen(
@@ -1780,33 +1788,14 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       source: String,
       sound: Option<bool>,
    ) -> Result<(), String> {
-      // The start runs in the main window's next render, which a blocking
-      // hook on the UI thread would hold up.
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err("share-screen can't run from a blocking hook".to_owned());
-      }
-      off_thread(&owner(accessor), move || {
-         crate::platform()
-            .ok_or(crate::discord::DiscordError::NotStarted)
-            .and_then(|platform| platform.share_screen(&source, sound))
-            .map_err(|err| err.to_string())
+      voice_action(accessor, "share-screen", move |p| {
+         p.share_screen(&source, sound)
       })
       .await
-      .ok_or("no thread")?
    }
 
    async fn stop_stream(accessor: &Accessor<T, Self>, key: String) -> Result<(), String> {
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err("stop-stream can't run from a blocking hook".to_owned());
-      }
-      off_thread(&owner(accessor), move || {
-         crate::platform()
-            .ok_or(crate::discord::DiscordError::NotStarted)
-            .and_then(|platform| platform.stop_stream(&key))
-            .map_err(|err| err.to_string())
-      })
-      .await
-      .ok_or("no thread")?
+      voice_action(accessor, "stop-stream", move |p| p.stop_stream(&key)).await
    }
 
    async fn authorize(
@@ -3202,34 +3191,55 @@ impl ui::HostMounted for Guest {
    }
 }
 
+impl Guest {
+   fn mount_shortcut(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+      global: bool,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if shortcut.key.is_empty()
+         || (global && shortcut.key.len() > 32)
+         || (!global && !shortcut.ctrl && !shortcut.alt)
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      let spec = ShortcutSpec {
+         key:   if global {
+            shortcut.key.to_lowercase()
+         } else {
+            shortcut.key
+         }
+         .into(),
+         ctrl:  shortcut.ctrl,
+         shift: shortcut.shift,
+         alt:   shortcut.alt,
+      };
+      let mounted = if global {
+         platform.add_global_shortcut(id, spec).map_err(refusal)?;
+         Mounted::GlobalShortcut(id)
+      } else {
+         platform.add_shortcut(id, spec).map_err(refusal)?;
+         Mounted::Shortcut(id)
+      };
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+         placed: None,
+      });
+      self.table.push(mounted).map_err(|_| ui::UiError::Failed)
+   }
+}
+
 impl global_shortcuts::Host for Guest {
    fn add_shortcut(
       &mut self,
       tag: u32,
       shortcut: ui::Shortcut,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      if shortcut.key.is_empty() || shortcut.key.len() > 32 {
-         return Err(ui::UiError::Invalid);
-      }
-      let id = next_id();
-      platform
-         .add_global_shortcut(id, ShortcutSpec {
-            key:   shortcut.key.to_lowercase().into(),
-            ctrl:  shortcut.ctrl,
-            shift: shortcut.shift,
-            alt:   shortcut.alt,
-         })
-         .map_err(refusal)?;
-      lock(&MOUNTS).insert(id, Mount {
-         session: self.session.clone(),
-         tag,
-         placed: None,
-      });
-      self
-         .table
-         .push(Mounted::GlobalShortcut(id))
-         .map_err(|_| ui::UiError::Failed)
+      self.mount_shortcut(tag, shortcut, true)
    }
 }
 
@@ -3293,28 +3303,7 @@ impl ui::Host for Guest {
       tag: u32,
       shortcut: ui::Shortcut,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      if shortcut.key.is_empty() || (!shortcut.ctrl && !shortcut.alt) {
-         return Err(ui::UiError::Invalid);
-      }
-      let id = next_id();
-      platform
-         .add_shortcut(id, ShortcutSpec {
-            key: shortcut.key.into(),
-            ctrl: shortcut.ctrl,
-            shift: shortcut.shift,
-            alt: shortcut.alt,
-         })
-         .map_err(refusal)?;
-      lock(&MOUNTS).insert(id, Mount {
-         session: self.session.clone(),
-         tag,
-         placed: None,
-      });
-      self
-         .table
-         .push(Mounted::Shortcut(id))
-         .map_err(|_| ui::UiError::Failed)
+      self.mount_shortcut(tag, shortcut, false)
    }
 
    fn add_double_tap(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {

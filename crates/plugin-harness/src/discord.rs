@@ -275,7 +275,7 @@ impl Discord {
    pub fn set_switch(&mut self, key: &str, on: bool) -> Result<(), DiscordError> {
       match key {
          SHOW_CURRENT_GAME => self.hidden = !on,
-         DISABLE_STREAM_PREVIEWS => self.go_live.set_previews_off(on),
+         DISABLE_STREAM_PREVIEWS => self.go_live.previews_off = on,
          _ => {
             return Err(DiscordError::SettingRefused {
                setting: key.to_owned(),
@@ -623,7 +623,7 @@ impl Discord {
          &self.language
       };
       let shown = field(3, &[1 << 3, u8::from(!self.hidden)]);
-      let previews_off = field(10, &[1 << 3, u8::from(self.go_live.previews_off())]);
+      let previews_off = field(10, &[1 << 3, u8::from(self.go_live.previews_off)]);
       [
          field(5, &previews_off),
          field(11, &shown),
